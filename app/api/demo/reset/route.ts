@@ -12,12 +12,22 @@ import {
 
 export const dynamic = "force-dynamic";
 
-function noStoreJson(body: unknown, status = 200) {
+function noStoreJson(body: unknown, status = 200, extraHeaders?: HeadersInit) {
   return NextResponse.json(body, {
     status,
-    headers: { "Cache-Control": "no-store, max-age=0" },
+    headers: { "Cache-Control": "no-store, max-age=0", ...extraHeaders },
   });
 }
+
+function methodNotAllowed() {
+  return noStoreJson({ error: "METHOD_NOT_ALLOWED" }, 405, { Allow: "POST" });
+}
+
+export const GET = methodNotAllowed;
+export const PUT = methodNotAllowed;
+export const PATCH = methodNotAllowed;
+export const DELETE = methodNotAllowed;
+export const OPTIONS = methodNotAllowed;
 
 export async function POST(request: Request) {
   const mode = getDemoMode();

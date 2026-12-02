@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { getDemoMode } from "@/lib/runtime-env";
 import { loadSyntheticBackendConfig } from "@/lib/demo/synthetic-proxy-config";
+import { reviewerPasscodeLimiter } from "@/lib/demo/rate-limiter";
 import {
   buildSetCookieHeader,
   createSyntheticSession,
   extractCookie,
+  readBoundedText,
   safeEqualStrings,
   SESSION_COOKIE_NAME,
   signSessionCookie,
@@ -21,6 +23,12 @@ function noStoreJson(body: unknown, status = 200, extraHeaders?: HeadersInit) {
       "Cache-Control": "no-store, max-age=0",
       ...extraHeaders,
     },
+  });
+}
+
+function methodNotAllowed() {
+  return noStoreJson({ error: "METHOD_NOT_ALLOWED" }, 405, {
+    Allow: "GET, POST",
   });
 }
 
@@ -99,14 +107,18 @@ export async function POST(request: Request) {
     );
   }
 
+  const bounded = await readBoundedText(request);
+  if (!bounded.ok) {
+    return noStoreJson({ error: "PAYLOAD_TOO_LARGE" }, 413);
+  }
+
   let body: Record<string, unknown>;
   try {
-    body = (await request.json()) as Record<string, unknown>;
+    body = JSON.parse(bounded.text) as Record<string, unknown>;
   } catch {
     return noStoreJson({ error: "INVALID_JSON" }, 400);
   }
 
-  // Never allow client-controlled role or admin self-elevation fields
   if ("role" in body || "tenant_id" in body || "is_admin" in body) {
     return noStoreJson(
       {
@@ -141,7 +153,7 @@ export async function POST(request: Request) {
         csrf_token: session.csrfToken,
       },
       201,
-      { "Set-Cookie": buildSetCookieHeader(signed, request.url) },
+      { "Set-Cookie": buildSetCookieHeader(signed, request) },
     );
   }
 
@@ -153,8 +165,23 @@ export async function POST(request: Request) {
     if (!csrf.ok) {
       return noStoreJson({ error: "CSRF_REJECTED", detail: csrf.reason }, 403);
     }
+
+    const rateKey = `reviewer:${existing.tenantId}`;
+    const rate = reviewerPasscodeLimiter.check(rateKey);
+    if (!rate.allowed) {
+      return noStoreJson(
+        {
+          error: "RATE_LIMIT_EXCEEDED",
+          detail: "Too many failed reviewer authorization attempts.",
+        },
+        429,
+        { "Retry-After": String(rate.retryAfterSeconds) },
+      );
+    }
+
     const passcode = typeof body.passcode === "string" ? body.passcode : "";
     if (!passcode || !safeEqualStrings(passcode, config.reviewerPasscode)) {
+      reviewerPasscodeLimiter.recordFailure(rateKey);
       return noStoreJson(
         {
           error: "REVIEWER_AUTHORIZATION_DENIED",
@@ -163,11 +190,10 @@ export async function POST(request: Request) {
         403,
       );
     }
-    const elevated = createSyntheticSession(
-      "reviewer",
-      existing.tenantId,
-      existing.sid,
-    );
+
+    reviewerPasscodeLimiter.reset(rateKey);
+    // Rotate sid and csrfToken on privilege elevation to prevent session fixation
+    const elevated = createSyntheticSession("reviewer", existing.tenantId);
     const signed = signSessionCookie(elevated, config.sessionSecret);
     return noStoreJson(
       {
@@ -179,7 +205,7 @@ export async function POST(request: Request) {
         csrf_token: elevated.csrfToken,
       },
       200,
-      { "Set-Cookie": buildSetCookieHeader(signed, request.url) },
+      { "Set-Cookie": buildSetCookieHeader(signed, request) },
     );
   }
 
@@ -191,11 +217,8 @@ export async function POST(request: Request) {
     if (!csrf.ok) {
       return noStoreJson({ error: "CSRF_REJECTED", detail: csrf.reason }, 403);
     }
-    const downgraded = createSyntheticSession(
-      "analyst",
-      existing.tenantId,
-      existing.sid,
-    );
+    // Rotate sid and csrfToken on role transition
+    const downgraded = createSyntheticSession("analyst", existing.tenantId);
     const signed = signSessionCookie(downgraded, config.sessionSecret);
     return noStoreJson(
       {
@@ -207,7 +230,7 @@ export async function POST(request: Request) {
         csrf_token: downgraded.csrfToken,
       },
       200,
-      { "Set-Cookie": buildSetCookieHeader(signed, request.url) },
+      { "Set-Cookie": buildSetCookieHeader(signed, request) },
     );
   }
 
@@ -220,3 +243,8 @@ export async function POST(request: Request) {
     400,
   );
 }
+
+export const PUT = methodNotAllowed;
+export const PATCH = methodNotAllowed;
+export const DELETE = methodNotAllowed;
+export const OPTIONS = methodNotAllowed;

@@ -9,15 +9,18 @@ import {
   resolveAllowlistedRoute,
   sanitizeClientBody,
 } from "@/lib/demo/synthetic-proxy-routes";
+import { SlidingWindowRateLimiter } from "@/lib/demo/rate-limiter";
 import {
+  buildSetCookieHeader,
   createSyntheticSession,
   mintShortLivedUpstreamJwt,
+  resolveAuthoritativeHost,
   signSessionCookie,
   validateCsrfRequest,
   verifySessionCookie,
 } from "@/lib/demo/synthetic-session";
 
-describe("synthetic proxy configuration and SSRF protection", () => {
+describe("synthetic proxy configuration, SSRF, proxy-trust, and rate limiting", () => {
   it("allows only unprivileged loopback HTTP origins", () => {
     expect(validateLoopbackBackendUrl("http://127.0.0.1:18081")).toBe(
       "http://127.0.0.1:18081",
@@ -109,7 +112,48 @@ describe("synthetic proxy configuration and SSRF protection", () => {
     ).toEqual({ title: "Case 1" });
   });
 
-  it("signs, verifies, and rejects tampered sessions, CSRF mismatches, and mints 60s JWTs", () => {
+  it("ignores X-Forwarded-Host and X-Forwarded-Proto unless ASII_TRUST_PROXY=true", () => {
+    const spoofedReq = new Request("http://127.0.0.1:3000/api/demo/cases", {
+      method: "POST",
+      headers: {
+        host: "127.0.0.1:3000",
+        "x-forwarded-host": "evil.example",
+        "x-forwarded-proto": "https",
+        origin: "https://evil.example",
+      },
+    });
+    expect(resolveAuthoritativeHost(spoofedReq, {})).toBe("127.0.0.1:3000");
+    expect(
+      resolveAuthoritativeHost(spoofedReq, { ASII_TRUST_PROXY: "true" }),
+    ).toBe("evil.example");
+    expect(buildSetCookieHeader("tok", spoofedReq, {})).not.toContain("Secure");
+    expect(
+      buildSetCookieHeader("tok", spoofedReq, { ASII_TRUST_PROXY: "true" }),
+    ).toContain("Secure");
+  });
+
+  it("rotates sid on privilege transition and rate-limits failed reviewer passcodes", () => {
+    const s1 = createSyntheticSession("analyst");
+    const s2 = createSyntheticSession("reviewer", s1.tenantId);
+    expect(s2.tenantId).toBe(s1.tenantId);
+    expect(s2.sid).not.toBe(s1.sid);
+    expect(s2.csrfToken).not.toBe(s1.csrfToken);
+
+    const limiter = new SlidingWindowRateLimiter(3, 60_000);
+    const key = "reviewer:t1";
+    const t0 = 1_000_000;
+    expect(limiter.check(key, t0).allowed).toBe(true);
+    limiter.recordFailure(key, t0 + 10);
+    limiter.recordFailure(key, t0 + 20);
+    limiter.recordFailure(key, t0 + 30);
+    const blocked = limiter.check(key, t0 + 40);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.retryAfterSeconds).toBeGreaterThan(0);
+    limiter.reset(key);
+    expect(limiter.check(key, t0 + 50).allowed).toBe(true);
+  });
+
+  it("signs, verifies, and rejects tampered/expired sessions, CSRF mismatches, and mints 60s JWTs", () => {
     const sessionSecret = "test-session-secret-with-at-least-32-chars!!";
     const jwtSecret = "test-jwt-secret-with-at-least-32-chars-ok!!";
     const session = createSyntheticSession("analyst");
@@ -118,24 +162,38 @@ describe("synthetic proxy configuration and SSRF protection", () => {
     expect(verifySessionCookie(cookie, sessionSecret)?.sid).toBe(session.sid);
     expect(verifySessionCookie(`${cookie}x`, sessionSecret)).toBeNull();
 
+    const expired = { ...session, exp: Math.floor(Date.now() / 1000) - 10 };
+    expect(
+      verifySessionCookie(
+        signSessionCookie(expired, sessionSecret),
+        sessionSecret,
+      ),
+    ).toBeNull();
+
     const goodReq = new Request("http://127.0.0.1:3000/api/demo/cases", {
       method: "POST",
       headers: {
+        host: "127.0.0.1:3000",
         origin: "http://127.0.0.1:3000",
         "sec-fetch-site": "same-origin",
         "x-asii-csrf": session.csrfToken,
       },
     });
-    expect(validateCsrfRequest(goodReq, session).ok).toBe(true);
+    expect(validateCsrfRequest(goodReq, session, {}).ok).toBe(true);
 
-    const badOriginReq = new Request("http://127.0.0.1:3000/api/demo/cases", {
-      method: "POST",
-      headers: {
-        origin: "https://evil.example",
-        "x-asii-csrf": session.csrfToken,
+    const spoofedProxyReq = new Request(
+      "http://127.0.0.1:3000/api/demo/cases",
+      {
+        method: "POST",
+        headers: {
+          host: "127.0.0.1:3000",
+          "x-forwarded-host": "evil.example",
+          origin: "https://evil.example",
+          "x-asii-csrf": session.csrfToken,
+        },
       },
-    });
-    expect(validateCsrfRequest(badOriginReq, session).ok).toBe(false);
+    );
+    expect(validateCsrfRequest(spoofedProxyReq, session, {}).ok).toBe(false);
 
     const jwt = mintShortLivedUpstreamJwt(session, jwtSecret);
     const parts = jwt.split(".");
