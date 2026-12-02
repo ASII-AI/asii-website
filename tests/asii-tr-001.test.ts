@@ -173,7 +173,9 @@ describe("ASII-TR-001 canonical demo state", () => {
     });
 
     const approvedVersion = state.decisionContextVersion ?? 1;
-    expect(state.completenessCheckedDecisionContextVersion).toBe(approvedVersion);
+    expect(state.completenessCheckedDecisionContextVersion).toBe(
+      approvedVersion,
+    );
     expect(state.mlroApproval?.decisionContextVersion).toBe(approvedVersion);
     expect(canExport(state)).toBe(true);
 

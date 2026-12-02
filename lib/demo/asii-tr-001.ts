@@ -229,9 +229,7 @@ function assertNonBlank(value: string, field: string): string {
 
 function getDecisionContextVersion(state: DemoCaseState): number {
   const version = state.decisionContextVersion;
-  return typeof version === "number" &&
-    Number.isInteger(version) &&
-    version > 0
+  return typeof version === "number" && Number.isInteger(version) && version > 0
     ? version
     : 1;
 }
