@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import nextConfig from "../next.config";
 
-describe("security headers", () => {
-  it("applies the public-site baseline to every route", async () => {
+describe("security headers and standalone portability", () => {
+  it("enables standalone output for portable Node.js deployment", () => {
+    expect(nextConfig.output).toBe("standalone");
+  });
+
+  it("applies the public-site security header baseline including HSTS to every route", async () => {
     const headers = await nextConfig.headers?.();
 
     expect(headers).toEqual([
@@ -18,6 +22,10 @@ describe("security headers", () => {
           {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=()",
+          },
+          {
+            key: "Strict-Transport-Security",
+            value: "max-age=63072000; includeSubDomains",
           },
         ],
       },

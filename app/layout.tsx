@@ -3,6 +3,7 @@ import { SpeedInsights } from "@vercel/speed-insights/next";
 import { SiteFooter } from "@/components/layout/site-footer";
 import { SiteHeader } from "@/components/layout/site-header";
 import { DemoCaseProvider } from "@/components/demo/demo-case-provider";
+import { isVercelRuntime } from "@/lib/runtime-env";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -56,7 +57,7 @@ export default function RootLayout({
           </div>
         </DemoCaseProvider>
         <SiteFooter />
-        <SpeedInsights />
+        {isVercelRuntime() ? <SpeedInsights /> : null}
       </body>
     </html>
   );
