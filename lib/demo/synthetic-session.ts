@@ -158,8 +158,12 @@ export function validateCsrfRequest(
   const origin = request.headers.get("origin");
   if (origin) {
     try {
-      const reqOrigin = new URL(request.url).origin;
-      if (origin !== reqOrigin) {
+      const originUrl = new URL(origin);
+      const expectedHost =
+        request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+        request.headers.get("host")?.trim() ||
+        new URL(request.url).host;
+      if (originUrl.host !== expectedHost) {
         return { ok: false, reason: "Origin mismatch" };
       }
     } catch {
