@@ -38,6 +38,22 @@ interface DemoCaseContextValue {
 
 const DemoCaseContext = createContext<DemoCaseContextValue | null>(null);
 
+function safeStorageGet(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Gracefully degrade to in-memory state when browser storage is restricted.
+  }
+}
+
 export function DemoCaseProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<DemoCaseState>(() =>
     createInitialDemoCase(),
@@ -46,9 +62,7 @@ export function DemoCaseProvider({ children }: { children: ReactNode }) {
   const [lastError, setLastError] = useState<string | null>(null);
 
   useEffect(() => {
-    const restored = restoreDemoCase(
-      window.localStorage.getItem(DEMO_CASE_STORAGE_KEY),
-    );
+    const restored = restoreDemoCase(safeStorageGet(DEMO_CASE_STORAGE_KEY));
     if (restored) {
       setState(restored);
     }
@@ -57,10 +71,7 @@ export function DemoCaseProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!hydrated) return;
-    window.localStorage.setItem(
-      DEMO_CASE_STORAGE_KEY,
-      serializeDemoCase(state),
-    );
+    safeStorageSet(DEMO_CASE_STORAGE_KEY, serializeDemoCase(state));
   }, [hydrated, state]);
 
   const applyAction = useCallback(

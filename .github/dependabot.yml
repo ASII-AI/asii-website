@@ -18,5 +18,9 @@ updates:
       time: "06:15"
       timezone: Asia/Dushanbe
     open-pull-requests-limit: 5
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
     commit-message:
       prefix: ci
