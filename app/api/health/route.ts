@@ -26,14 +26,11 @@ export async function GET() {
         },
       },
     );
-  } catch (error) {
+  } catch {
     return NextResponse.json(
       {
         status: "error",
-        error:
-          error instanceof Error
-            ? error.message
-            : "Runtime configuration validation failed",
+        error: "RUNTIME_CONFIG_INVALID",
       },
       {
         status: 500,
