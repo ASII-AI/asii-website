@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import type { EnvMap } from "@/lib/runtime-env";
 import { isTrustedProxyEnabled } from "@/lib/demo/synthetic-session";
 
@@ -6,23 +7,62 @@ interface AttemptWindow {
   lastSeen: number;
 }
 
-const SAFE_IP_RE = /^[A-Za-z0-9.:_-]{1,64}$/;
+const MAX_TRUSTED_PROXY_HOPS = 10;
 
+export function getTrustedProxyHops(env: EnvMap = process.env): number {
+  if (!isTrustedProxyEnabled(env)) {
+    return 0;
+  }
+  const raw = (env.ASII_TRUSTED_PROXY_HOPS ?? "1").trim();
+  if (!/^\d+$/.test(raw)) {
+    return 0;
+  }
+  const hops = Number.parseInt(raw, 10);
+  if (!Number.isInteger(hops) || hops < 1 || hops > MAX_TRUSTED_PROXY_HOPS) {
+    return 0;
+  }
+  return hops;
+}
+
+function normalizeValidIp(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^\[|\]$/g, "");
+  if (!trimmed || trimmed.length > 64) {
+    return null;
+  }
+  return isIP(trimmed) !== 0 ? trimmed.toLowerCase() : null;
+}
+
+/**
+ * Extracts a client IP rate-limit key using rightmost trusted-hop parsing so
+ * attacker-controlled leftmost X-Forwarded-For values cannot bypass limits.
+ */
 export function resolveClientIpKey(
   request: Request,
   env: EnvMap = process.env,
 ): string {
-  if (isTrustedProxyEnabled(env)) {
-    const xff = request.headers.get("x-forwarded-for");
-    const firstHop = xff?.split(",")[0]?.trim() ?? "";
-    if (firstHop && SAFE_IP_RE.test(firstHop)) {
-      return `ip:${firstHop}`;
-    }
-    const realIp = request.headers.get("x-real-ip")?.trim() ?? "";
-    if (realIp && SAFE_IP_RE.test(realIp)) {
-      return `ip:${realIp}`;
+  const trustedHops = getTrustedProxyHops(env);
+  if (trustedHops <= 0) {
+    return "ip:direct";
+  }
+
+  const xff = request.headers.get("x-forwarded-for");
+  if (xff !== null && xff.trim().length > 0) {
+    const parts = xff
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    if (parts.length > 0) {
+      const targetIndex = Math.max(0, parts.length - trustedHops);
+      const trustedIp = normalizeValidIp(parts[targetIndex]);
+      return trustedIp ? `ip:${trustedIp}` : "ip:direct";
     }
   }
+
+  const realIp = normalizeValidIp(request.headers.get("x-real-ip") ?? "");
+  if (realIp) {
+    return `ip:${realIp}`;
+  }
+
   return "ip:direct";
 }
 

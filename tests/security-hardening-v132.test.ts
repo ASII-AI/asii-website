@@ -48,6 +48,7 @@ const ENV_KEYS = [
   "ASII_SYNTHETIC_REVIEWER_USERNAME",
   "ASII_SYNTHETIC_REVIEWER_PASSWORD",
   "ASII_TRUST_PROXY",
+  "ASII_TRUSTED_PROXY_HOPS",
   "CRM_WEBHOOK_URL",
   "CRM_WEBHOOK_SECRET",
   "SUPABASE_SERVICE_ROLE_KEY",
@@ -482,5 +483,37 @@ describe("ASII Frontend v1.3.2 security hardening regression suite", () => {
     );
     expect(globalErrMarkup).toContain("ASII interface temporarily unavailable");
     expect(globalErrMarkup).not.toContain("secret-global-crash");
+  });
+
+  it("AUD-03: rotating spoofed leftmost X-Forwarded-For values cannot bypass /api/contact rate limit", async () => {
+    process.env.ASII_TRUST_PROXY = "true";
+    process.env.ASII_TRUSTED_PROXY_HOPS = "1";
+
+    for (let i = 0; i < 5; i += 1) {
+      const res = await postContact(
+        new Request("http://127.0.0.1:3000/api/contact", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-forwarded-for": `198.51.100.${i + 1}, 203.0.113.50`,
+          },
+          body: "{}",
+        }),
+      );
+      expect(res.status).toBe(400);
+    }
+
+    const blocked = await postContact(
+      new Request("http://127.0.0.1:3000/api/contact", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": "198.51.100.99, 203.0.113.50",
+        },
+        body: "{}",
+      }),
+    );
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("retry-after")).toBeTruthy();
   });
 });

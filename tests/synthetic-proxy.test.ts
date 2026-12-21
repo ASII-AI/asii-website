@@ -12,6 +12,7 @@ import {
   sanitizeClientBody,
 } from "@/lib/demo/synthetic-proxy-routes";
 import {
+  getTrustedProxyHops,
   resolveClientIpKey,
   SlidingWindowRateLimiter,
 } from "@/lib/demo/rate-limiter";
@@ -229,6 +230,83 @@ describe("synthetic proxy configuration, tenant UUIDs, SSRF, proxy-trust, and ra
       buildSetCookieHeader("tok", spoofedReq, { ASII_TRUST_PROXY: "true" }),
     ).toContain("Secure");
     expect(buildClearCookieHeader(spoofedReq, {})).toContain("Max-Age=0");
+  });
+
+  it("AUD-03: parses rightmost trusted proxy hop in X-Forwarded-For and rejects spoofed or malformed chains", () => {
+    expect(getTrustedProxyHops({})).toBe(0);
+    expect(getTrustedProxyHops({ ASII_TRUST_PROXY: "true" })).toBe(1);
+    expect(
+      getTrustedProxyHops({
+        ASII_TRUST_PROXY: "true",
+        ASII_TRUSTED_PROXY_HOPS: "2",
+      }),
+    ).toBe(2);
+    expect(
+      getTrustedProxyHops({
+        ASII_TRUST_PROXY: "true",
+        ASII_TRUSTED_PROXY_HOPS: "0",
+      }),
+    ).toBe(0);
+    expect(
+      getTrustedProxyHops({
+        ASII_TRUST_PROXY: "true",
+        ASII_TRUSTED_PROXY_HOPS: "99",
+      }),
+    ).toBe(0);
+    expect(
+      getTrustedProxyHops({
+        ASII_TRUST_PROXY: "true",
+        ASII_TRUSTED_PROXY_HOPS: "invalid",
+      }),
+    ).toBe(0);
+
+    // Spoofed leftmost IP cannot override the rightmost proxy-appended IP
+    const spoofedChain = new Request("http://127.0.0.1:3000/api/contact", {
+      method: "POST",
+      headers: {
+        "x-forwarded-for": "198.51.100.1, 203.0.113.42",
+      },
+    });
+    expect(resolveClientIpKey(spoofedChain, { ASII_TRUST_PROXY: "true" })).toBe(
+      "ip:203.0.113.42",
+    );
+
+    // Multi-hop (e.g. CDN + edge proxy, hops=2) picks the client before the 2nd proxy
+    const multiHop = new Request("http://127.0.0.1:3000/api/contact", {
+      method: "POST",
+      headers: {
+        "x-forwarded-for": "198.51.100.9, 203.0.113.42, 10.0.0.5",
+      },
+    });
+    expect(
+      resolveClientIpKey(multiHop, {
+        ASII_TRUST_PROXY: "true",
+        ASII_TRUSTED_PROXY_HOPS: "2",
+      }),
+    ).toBe("ip:203.0.113.42");
+
+    // IPv6 support
+    const ipv6Req = new Request("http://127.0.0.1:3000/api/contact", {
+      method: "POST",
+      headers: {
+        "x-forwarded-for": "1.2.3.4, [2001:db8::1]",
+      },
+    });
+    expect(resolveClientIpKey(ipv6Req, { ASII_TRUST_PROXY: "true" })).toBe(
+      "ip:2001:db8::1",
+    );
+
+    // Malformed trusted hop fails closed to ip:direct without trusting leftmost or x-real-ip
+    const malformedReq = new Request("http://127.0.0.1:3000/api/contact", {
+      method: "POST",
+      headers: {
+        "x-forwarded-for": "203.0.113.10, not-an-ip",
+        "x-real-ip": "198.51.100.5",
+      },
+    });
+    expect(resolveClientIpKey(malformedReq, { ASII_TRUST_PROXY: "true" })).toBe(
+      "ip:direct",
+    );
   });
 
   it("bounds SlidingWindowRateLimiter memory with maxKeys, TTL pruning, and LRU eviction", () => {
