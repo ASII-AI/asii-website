@@ -1,4 +1,4 @@
-export type DemoMode = "mock";
+export type DemoMode = "mock" | "synthetic_api";
 export type EnvMap = Record<string, string | undefined>;
 
 export interface RuntimeEnvSummary {
@@ -10,14 +10,16 @@ export interface RuntimeEnvSummary {
   contactConfigured: boolean;
 }
 
+const VALID_DEMO_MODES = new Set<DemoMode>(["mock", "synthetic_api"]);
+
 export function getDemoMode(env: EnvMap = process.env): DemoMode {
   const raw = (env.ASII_DEMO_MODE ?? "mock").trim().toLowerCase();
-  if (raw !== "mock") {
+  if (!VALID_DEMO_MODES.has(raw as DemoMode)) {
     throw new Error(
-      `Public build only supports ASII_DEMO_MODE="mock"; received "${raw}".`,
+      `Invalid ASII_DEMO_MODE "${raw}". Expected "mock" or "synthetic_api".`,
     );
   }
-  return "mock";
+  return raw as DemoMode;
 }
 
 export function getDeploymentCommitSha(env: EnvMap = process.env): string {

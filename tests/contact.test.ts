@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { isHoneypotSubmission, parseContactSubmission } from "../lib/contact";
+import {
+  CONTACT_FIELD_LIMITS,
+  isHoneypotSubmission,
+  parseContactSubmission,
+  validateCrmWebhookUrl,
+} from "../lib/contact";
 
 const validSubmission = {
   name: " Test Analyst ",
@@ -21,12 +26,30 @@ describe("parseContactSubmission", () => {
     });
   });
 
-  it("rejects invalid contact details", () => {
+  it("rejects invalid contact details and oversized fields", () => {
     expect(
       parseContactSubmission({ ...validSubmission, email: "invalid" }),
     ).toBeNull();
     expect(
       parseContactSubmission({ ...validSubmission, message: "short" }),
+    ).toBeNull();
+    expect(
+      parseContactSubmission({
+        ...validSubmission,
+        name: "a".repeat(CONTACT_FIELD_LIMITS.nameMax + 1),
+      }),
+    ).toBeNull();
+    expect(
+      parseContactSubmission({
+        ...validSubmission,
+        organisation: "o".repeat(CONTACT_FIELD_LIMITS.organisationMax + 1),
+      }),
+    ).toBeNull();
+    expect(
+      parseContactSubmission({
+        ...validSubmission,
+        message: "m".repeat(CONTACT_FIELD_LIMITS.messageMax + 1),
+      }),
     ).toBeNull();
   });
 
@@ -71,6 +94,29 @@ describe("parseContactSubmission", () => {
 
     expect(result?.role).toBe("");
     expect(result?.institutionType).toBe("");
+  });
+});
+
+describe("validateCrmWebhookUrl", () => {
+  it("allows public HTTPS webhooks and rejects HTTP, credentials, and private/metadata targets", () => {
+    expect(validateCrmWebhookUrl("https://hooks.example.com/asii-intake")).toBe(
+      "https://hooks.example.com/asii-intake",
+    );
+
+    for (const bad of [
+      "http://hooks.example.com/asii-intake",
+      "https://user:pass@hooks.example.com/asii-intake",
+      "https://127.0.0.1/hook",
+      "https://localhost/hook",
+      "https://169.254.169.254/latest/meta-data/",
+      "https://10.0.0.1/hook",
+      "https://172.16.0.1/hook",
+      "https://192.168.1.1/hook",
+      "https://[::1]/hook",
+      "https://2130706433/hook",
+    ]) {
+      expect(validateCrmWebhookUrl(bad)).toBeNull();
+    }
   });
 });
 
