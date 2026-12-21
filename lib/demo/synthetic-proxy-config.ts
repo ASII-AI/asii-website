@@ -105,16 +105,38 @@ export function validateLoopbackBackendUrl(rawUrl: string): string {
   return `${parsed.protocol}//${parsed.hostname}:${port}`;
 }
 
+const FORBIDDEN_DB_HOST_SUFFIXES = [
+  "onrender.com",
+  "supabase.co",
+  "supabase.com",
+] as const;
+
+function hasForbiddenDbHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/\.$/, "");
+  return FORBIDDEN_DB_HOST_SUFFIXES.some(
+    (suffix) => normalized === suffix || normalized.endsWith(`.${suffix}`),
+  );
+}
+
 export function assertNoProductionCredentials(env: EnvMap = process.env): void {
-  const dbUrl = (env.DATABASE_URL ?? "").trim().toLowerCase();
-  if (
-    dbUrl.includes("postgres") ||
-    dbUrl.includes("supabase") ||
-    dbUrl.includes("onrender.com")
-  ) {
-    throw new Error(
-      "Synthetic integration refuses to run with production database configuration.",
-    );
+  const rawDbUrl = (env.DATABASE_URL ?? "").trim();
+  if (rawDbUrl.length > 0) {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawDbUrl);
+    } catch {
+      throw new Error(
+        "Synthetic integration refuses to run with production database configuration.",
+      );
+    }
+    if (
+      parsed.protocol.toLowerCase() !== "sqlite:" ||
+      hasForbiddenDbHost(parsed.hostname)
+    ) {
+      throw new Error(
+        "Synthetic integration refuses to run with production database configuration.",
+      );
+    }
   }
 
   for (const key of FORBIDDEN_LIVE_ENV_KEYS) {

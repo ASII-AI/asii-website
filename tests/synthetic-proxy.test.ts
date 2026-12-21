@@ -80,7 +80,27 @@ describe("synthetic proxy configuration, tenant UUIDs, SSRF, proxy-trust, and ra
   it("fails closed when production DB, live provider, or backend JWT signing secrets are present", () => {
     expect(() =>
       assertNoProductionCredentials({
+        DATABASE_URL: "sqlite:///./synthetic_demo.db",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertNoProductionCredentials({
         DATABASE_URL: "postgresql://db.supabase.example:5432/postgres",
+      }),
+    ).toThrow();
+    expect(() =>
+      assertNoProductionCredentials({
+        DATABASE_URL: "https://asii-backend.onrender.com",
+      }),
+    ).toThrow();
+    expect(() =>
+      assertNoProductionCredentials({
+        DATABASE_URL: "sqlite://db.onrender.com/local.db",
+      }),
+    ).toThrow();
+    expect(() =>
+      assertNoProductionCredentials({
+        DATABASE_URL: "not-a-valid-database-uri",
       }),
     ).toThrow();
     expect(() =>
