@@ -15,8 +15,7 @@ export default function ReportPage() {
   const mode = getDemoMode();
   return (
     <Shell active="/report">
-      {mode === "synthetic_api" ? <SyntheticApiConsole /> : null}
-      <ReportWorkspace />
+      {mode === "synthetic_api" ? <SyntheticApiConsole /> : <ReportWorkspace />}
     </Shell>
   );
 }

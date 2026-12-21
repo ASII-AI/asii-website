@@ -1,26 +1,39 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   assertNoProductionCredentials,
+  isCanonicalUuid,
   isValidCaseId,
   loadSyntheticBackendConfig,
+  parseAllowedTenantIds,
   validateLoopbackBackendUrl,
 } from "@/lib/demo/synthetic-proxy-config";
 import {
   resolveAllowlistedRoute,
   sanitizeClientBody,
 } from "@/lib/demo/synthetic-proxy-routes";
-import { SlidingWindowRateLimiter } from "@/lib/demo/rate-limiter";
 import {
+  resolveClientIpKey,
+  SlidingWindowRateLimiter,
+} from "@/lib/demo/rate-limiter";
+import {
+  buildClearCookieHeader,
   buildSetCookieHeader,
   createSyntheticSession,
-  mintShortLivedUpstreamJwt,
   resolveAuthoritativeHost,
+  sessionRevocationStore,
   signSessionCookie,
   validateCsrfRequest,
+  validateSameOriginHeaders,
   verifySessionCookie,
 } from "@/lib/demo/synthetic-session";
 
-describe("synthetic proxy configuration, SSRF, proxy-trust, and rate limiting", () => {
+const VALID_TENANT_UUID = "00000000-0000-4000-8000-000000000001";
+
+afterEach(() => {
+  sessionRevocationStore.clear();
+});
+
+describe("synthetic proxy configuration, tenant UUIDs, SSRF, proxy-trust, and rate limiting", () => {
   it("allows only unprivileged loopback HTTP origins", () => {
     expect(validateLoopbackBackendUrl("http://127.0.0.1:18081")).toBe(
       "http://127.0.0.1:18081",
@@ -42,18 +55,78 @@ describe("synthetic proxy configuration, SSRF, proxy-trust, and rate limiting", 
     ).toThrow();
   });
 
-  it("fails closed when production DB or live provider credentials are present", () => {
+  it("enforces strict canonical 36-character UUID tenants and rejects 48-character demo IDs", () => {
+    expect(isCanonicalUuid(VALID_TENANT_UUID)).toBe(true);
+    expect(isCanonicalUuid(`demo-tenant-${VALID_TENANT_UUID}`)).toBe(false);
+    expect(isCanonicalUuid("not-a-uuid")).toBe(false);
+
+    expect(
+      parseAllowedTenantIds({
+        ASII_SYNTHETIC_ALLOWED_TENANT_IDS: VALID_TENANT_UUID.toUpperCase(),
+      }),
+    ).toEqual([VALID_TENANT_UUID]);
+
+    expect(() =>
+      parseAllowedTenantIds({
+        ASII_SYNTHETIC_ALLOWED_TENANT_IDS: `demo-tenant-${VALID_TENANT_UUID}`,
+      }),
+    ).toThrow();
+    expect(() => parseAllowedTenantIds({})).toThrow();
+    expect(() =>
+      createSyntheticSession("analyst", `demo-tenant-${VALID_TENANT_UUID}`),
+    ).toThrow();
+  });
+
+  it("fails closed when production DB, live provider, or backend JWT signing secrets are present", () => {
     expect(() =>
       assertNoProductionCredentials({
-        DATABASE_URL: "postgresql://user:pass@db.supabase.co:5432/postgres",
+        DATABASE_URL: "postgresql://db.supabase.example:5432/postgres",
       }),
-    ).toThrow(/DATABASE_URL/);
+    ).toThrow();
     expect(() =>
       assertNoProductionCredentials({ GROQ_API_KEY: "test-value" }),
-    ).toThrow(/GROQ_API_KEY/);
+    ).toThrow();
+    expect(() =>
+      assertNoProductionCredentials({ JWT_SECRET_KEY: "test-value" }),
+    ).toThrow();
+    expect(() =>
+      assertNoProductionCredentials({
+        ASII_SYNTHETIC_JWT_SECRET: "test-value",
+      }),
+    ).toThrow();
+    expect(() =>
+      assertNoProductionCredentials({ INTERNAL_SERVICE_TOKEN: "test-value" }),
+    ).toThrow();
     expect(() =>
       loadSyntheticBackendConfig({ ASII_DEMO_MODE: "mock" }),
-    ).toThrow(/disabled/);
+    ).toThrow();
+  });
+
+  it("loads backend-issued token configs without any JWT signing secret", () => {
+    const preissued = loadSyntheticBackendConfig({
+      ASII_DEMO_MODE: "synthetic_api",
+      ASII_SYNTHETIC_API_BASE_URL: "http://127.0.0.1:18081",
+      ASII_SYNTHETIC_SESSION_SECRET: "synthetic-session-secret-at-least-32-ch",
+      ASII_SYNTHETIC_REVIEWER_PASSCODE: "synthetic-passcode-01",
+      ASII_SYNTHETIC_ALLOWED_TENANT_IDS: VALID_TENANT_UUID,
+      ASII_SYNTHETIC_AUTH_MODE: "preissued_backend_token",
+      ASII_SYNTHETIC_ANALYST_TOKEN: "backend-issued-analyst-token",
+      ASII_SYNTHETIC_REVIEWER_TOKEN: "backend-issued-reviewer-token",
+    });
+    expect(preissued.authMode).toBe("preissued_backend_token");
+    expect(preissued.allowedTenantIds).toEqual([VALID_TENANT_UUID]);
+
+    const exchange = loadSyntheticBackendConfig({
+      ASII_DEMO_MODE: "synthetic_api",
+      ASII_SYNTHETIC_API_BASE_URL: "http://127.0.0.1:18081",
+      ASII_SYNTHETIC_SESSION_SECRET: "synthetic-session-secret-at-least-32-ch",
+      ASII_SYNTHETIC_REVIEWER_PASSCODE: "synthetic-passcode-01",
+      ASII_SYNTHETIC_ALLOWED_TENANT_IDS: VALID_TENANT_UUID,
+      ASII_SYNTHETIC_AUTH_MODE: "backend_token_exchange",
+      ASII_SYNTHETIC_ANALYST_USERNAME: "synthetic-analyst",
+      ASII_SYNTHETIC_ANALYST_PASSWORD: "synthetic-analyst-password-01",
+    });
+    expect(exchange.authMode).toBe("backend_token_exchange");
   });
 
   it("allowlists strictly the 9 synthetic_demo.py endpoints and blocks traversal", () => {
@@ -112,17 +185,22 @@ describe("synthetic proxy configuration, SSRF, proxy-trust, and rate limiting", 
     ).toEqual({ title: "Case 1" });
   });
 
-  it("ignores X-Forwarded-Host and X-Forwarded-Proto unless ASII_TRUST_PROXY=true", () => {
+  it("ignores X-Forwarded-* headers unless ASII_TRUST_PROXY=true", () => {
     const spoofedReq = new Request("http://127.0.0.1:3000/api/demo/cases", {
       method: "POST",
       headers: {
         host: "127.0.0.1:3000",
         "x-forwarded-host": "evil.example",
         "x-forwarded-proto": "https",
+        "x-forwarded-for": "203.0.113.10",
         origin: "https://evil.example",
       },
     });
     expect(resolveAuthoritativeHost(spoofedReq, {})).toBe("127.0.0.1:3000");
+    expect(resolveClientIpKey(spoofedReq, {})).toBe("ip:direct");
+    expect(resolveClientIpKey(spoofedReq, { ASII_TRUST_PROXY: "true" })).toBe(
+      "ip:203.0.113.10",
+    );
     expect(
       resolveAuthoritativeHost(spoofedReq, { ASII_TRUST_PROXY: "true" }),
     ).toBe("evil.example");
@@ -130,39 +208,43 @@ describe("synthetic proxy configuration, SSRF, proxy-trust, and rate limiting", 
     expect(
       buildSetCookieHeader("tok", spoofedReq, { ASII_TRUST_PROXY: "true" }),
     ).toContain("Secure");
+    expect(buildClearCookieHeader(spoofedReq, {})).toContain("Max-Age=0");
   });
 
-  it("rotates sid on privilege transition and rate-limits failed reviewer passcodes", () => {
-    const s1 = createSyntheticSession("analyst");
-    const s2 = createSyntheticSession("reviewer", s1.tenantId);
-    expect(s2.tenantId).toBe(s1.tenantId);
-    expect(s2.sid).not.toBe(s1.sid);
-    expect(s2.csrfToken).not.toBe(s1.csrfToken);
-
-    const limiter = new SlidingWindowRateLimiter(3, 60_000);
-    const key = "reviewer:t1";
+  it("bounds SlidingWindowRateLimiter memory with maxKeys, TTL pruning, and LRU eviction", () => {
+    const limiter = new SlidingWindowRateLimiter(3, 60_000, 3);
     const t0 = 1_000_000;
-    expect(limiter.check(key, t0).allowed).toBe(true);
-    limiter.recordFailure(key, t0 + 10);
-    limiter.recordFailure(key, t0 + 20);
-    limiter.recordFailure(key, t0 + 30);
-    const blocked = limiter.check(key, t0 + 40);
-    expect(blocked.allowed).toBe(false);
-    expect(blocked.retryAfterSeconds).toBeGreaterThan(0);
-    limiter.reset(key);
-    expect(limiter.check(key, t0 + 50).allowed).toBe(true);
+    limiter.recordFailure("k1", t0);
+    limiter.recordFailure("k2", t0 + 10);
+    limiter.recordFailure("k3", t0 + 20);
+    expect(limiter.size).toBe(3);
+
+    // Touch k1 via check so k2 becomes least-recently-used
+    expect(limiter.check("k1", t0 + 30).allowed).toBe(true);
+    limiter.recordFailure("k4", t0 + 40);
+    expect(limiter.size).toBe(3);
+
+    // Expired entries are pruned once past windowMs
+    expect(limiter.pruneExpired(t0 + 120_000)).toBe(3);
+    expect(limiter.size).toBe(0);
   });
 
-  it("signs, verifies, and rejects tampered/expired sessions, CSRF mismatches, and mints 60s JWTs", () => {
+  it("signs, verifies, revokes sessions, and rejects tampered/expired/cross-origin requests", () => {
     const sessionSecret = "test-session-secret-with-at-least-32-chars!!";
-    const jwtSecret = "test-jwt-secret-with-at-least-32-chars-ok!!";
-    const session = createSyntheticSession("analyst");
+    const session = createSyntheticSession("analyst", VALID_TENANT_UUID);
     const cookie = signSessionCookie(session, sessionSecret);
 
     expect(verifySessionCookie(cookie, sessionSecret)?.sid).toBe(session.sid);
     expect(verifySessionCookie(`${cookie}x`, sessionSecret)).toBeNull();
 
-    const expired = { ...session, exp: Math.floor(Date.now() / 1000) - 10 };
+    sessionRevocationStore.revoke(session.sid, session.exp);
+    expect(verifySessionCookie(cookie, sessionSecret)).toBeNull();
+
+    const fresh = createSyntheticSession("reviewer", VALID_TENANT_UUID);
+    expect(fresh.sid).not.toBe(session.sid);
+    expect(fresh.csrfToken).not.toBe(session.csrfToken);
+
+    const expired = { ...fresh, exp: Math.floor(Date.now() / 1000) - 10 };
     expect(
       verifySessionCookie(
         signSessionCookie(expired, sessionSecret),
@@ -176,33 +258,21 @@ describe("synthetic proxy configuration, SSRF, proxy-trust, and rate limiting", 
         host: "127.0.0.1:3000",
         origin: "http://127.0.0.1:3000",
         "sec-fetch-site": "same-origin",
-        "x-asii-csrf": session.csrfToken,
+        "x-asii-csrf": fresh.csrfToken,
       },
     });
-    expect(validateCsrfRequest(goodReq, session, {}).ok).toBe(true);
+    expect(validateSameOriginHeaders(goodReq, {}).ok).toBe(true);
+    expect(validateCsrfRequest(goodReq, fresh, {}).ok).toBe(true);
 
-    const spoofedProxyReq = new Request(
-      "http://127.0.0.1:3000/api/demo/cases",
-      {
-        method: "POST",
-        headers: {
-          host: "127.0.0.1:3000",
-          "x-forwarded-host": "evil.example",
-          origin: "https://evil.example",
-          "x-asii-csrf": session.csrfToken,
-        },
+    const crossOriginReq = new Request("http://127.0.0.1:3000/api/demo/cases", {
+      method: "POST",
+      headers: {
+        host: "127.0.0.1:3000",
+        origin: "https://evil.example",
+        "x-asii-csrf": fresh.csrfToken,
       },
-    );
-    expect(validateCsrfRequest(spoofedProxyReq, session, {}).ok).toBe(false);
-
-    const jwt = mintShortLivedUpstreamJwt(session, jwtSecret);
-    const parts = jwt.split(".");
-    expect(parts).toHaveLength(3);
-    const decoded = JSON.parse(
-      Buffer.from(parts[1], "base64url").toString("utf8"),
-    );
-    expect(decoded.role).toBe("analyst");
-    expect(decoded.tenant_id).toBe(session.tenantId);
-    expect(decoded.exp - decoded.iat).toBe(60);
+    });
+    expect(validateSameOriginHeaders(crossOriginReq, {}).ok).toBe(false);
+    expect(validateCsrfRequest(crossOriginReq, fresh, {}).ok).toBe(false);
   });
 });

@@ -1,15 +1,86 @@
+import type { EnvMap } from "@/lib/runtime-env";
+import { isTrustedProxyEnabled } from "@/lib/demo/synthetic-session";
+
 interface AttemptWindow {
-  failures: number[];
+  timestamps: number[];
+  lastSeen: number;
+}
+
+const SAFE_IP_RE = /^[A-Za-z0-9.:_-]{1,64}$/;
+
+export function resolveClientIpKey(
+  request: Request,
+  env: EnvMap = process.env,
+): string {
+  if (isTrustedProxyEnabled(env)) {
+    const xff = request.headers.get("x-forwarded-for");
+    const firstHop = xff?.split(",")[0]?.trim() ?? "";
+    if (firstHop && SAFE_IP_RE.test(firstHop)) {
+      return `ip:${firstHop}`;
+    }
+    const realIp = request.headers.get("x-real-ip")?.trim() ?? "";
+    if (realIp && SAFE_IP_RE.test(realIp)) {
+      return `ip:${realIp}`;
+    }
+  }
+  return "ip:direct";
 }
 
 export class SlidingWindowRateLimiter {
   private readonly store = new Map<string, AttemptWindow>();
-  private readonly maxFailures: number;
+  private readonly maxAttempts: number;
   private readonly windowMs: number;
+  private readonly maxKeys: number;
 
-  constructor(maxFailures = 5, windowMs = 5 * 60 * 1000) {
-    this.maxFailures = maxFailures;
+  constructor(maxAttempts = 5, windowMs = 5 * 60 * 1000, maxKeys = 1000) {
+    if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
+      throw new Error("maxAttempts must be a positive integer");
+    }
+    if (!Number.isInteger(windowMs) || windowMs < 1) {
+      throw new Error("windowMs must be a positive integer");
+    }
+    if (!Number.isInteger(maxKeys) || maxKeys < 1) {
+      throw new Error("maxKeys must be a positive integer");
+    }
+    this.maxAttempts = maxAttempts;
     this.windowMs = windowMs;
+    this.maxKeys = maxKeys;
+  }
+
+  get size(): number {
+    return this.store.size;
+  }
+
+  pruneExpired(now = Date.now()): number {
+    const cutoff = now - this.windowMs;
+    let removed = 0;
+    for (const [key, entry] of this.store.entries()) {
+      entry.timestamps = entry.timestamps.filter((ts) => ts > cutoff);
+      if (entry.timestamps.length === 0) {
+        this.store.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  private evictIfFull(incomingKey: string, now: number): void {
+    if (this.store.has(incomingKey) || this.store.size < this.maxKeys) {
+      return;
+    }
+    this.pruneExpired(now);
+    while (this.store.size >= this.maxKeys) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      this.store.delete(oldestKey);
+    }
+  }
+
+  private touch(key: string, entry: AttemptWindow): void {
+    this.store.delete(key);
+    this.store.set(key, entry);
   }
 
   check(
@@ -24,13 +95,15 @@ export class SlidingWindowRateLimiter {
     if (!entry) {
       return { allowed: true, retryAfterSeconds: 0 };
     }
-    entry.failures = entry.failures.filter((ts) => ts > cutoff);
-    if (entry.failures.length === 0) {
+    entry.timestamps = entry.timestamps.filter((ts) => ts > cutoff);
+    if (entry.timestamps.length === 0) {
       this.store.delete(key);
       return { allowed: true, retryAfterSeconds: 0 };
     }
-    if (entry.failures.length >= this.maxFailures) {
-      const oldest = entry.failures[0];
+    entry.lastSeen = now;
+    this.touch(key, entry);
+    if (entry.timestamps.length >= this.maxAttempts) {
+      const oldest = entry.timestamps[0];
       const retryAfterSeconds = Math.max(
         1,
         Math.ceil((oldest + this.windowMs - now) / 1000),
@@ -42,18 +115,62 @@ export class SlidingWindowRateLimiter {
 
   recordFailure(key: string, now = Date.now()): void {
     const cutoff = now - this.windowMs;
-    const entry = this.store.get(key) ?? { failures: [] };
-    entry.failures = entry.failures.filter((ts) => ts > cutoff);
-    entry.failures.push(now);
-    this.store.set(key, entry);
+    this.evictIfFull(key, now);
+    const existing = this.store.get(key);
+    const entry: AttemptWindow = existing
+      ? {
+          timestamps: existing.timestamps.filter((ts) => ts > cutoff),
+          lastSeen: now,
+        }
+      : { timestamps: [], lastSeen: now };
+    entry.timestamps.push(now);
+    this.touch(key, entry);
+  }
+
+  consume(
+    key: string,
+    now = Date.now(),
+  ): {
+    allowed: boolean;
+    retryAfterSeconds: number;
+  } {
+    const status = this.check(key, now);
+    if (!status.allowed) {
+      return status;
+    }
+    this.recordFailure(key, now);
+    return { allowed: true, retryAfterSeconds: 0 };
   }
 
   reset(key: string): void {
     this.store.delete(key);
+  }
+
+  clear(): void {
+    this.store.clear();
   }
 }
 
 export const reviewerPasscodeLimiter = new SlidingWindowRateLimiter(
   5,
   5 * 60 * 1000,
+  1000,
+);
+
+export const reviewerGlobalPasscodeLimiter = new SlidingWindowRateLimiter(
+  25,
+  5 * 60 * 1000,
+  16,
+);
+
+export const sessionStartLimiter = new SlidingWindowRateLimiter(
+  20,
+  5 * 60 * 1000,
+  1000,
+);
+
+export const contactRateLimiter = new SlidingWindowRateLimiter(
+  5,
+  10 * 60 * 1000,
+  1000,
 );

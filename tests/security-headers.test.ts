@@ -1,18 +1,33 @@
 import { describe, expect, it } from "vitest";
-import nextConfig from "../next.config";
+import nextConfig, { CONTENT_SECURITY_POLICY } from "../next.config";
 
-describe("security headers and standalone portability", () => {
+describe("security headers, CSP, and standalone portability", () => {
   it("enables standalone output for portable Node.js deployment", () => {
     expect(nextConfig.output).toBe("standalone");
   });
 
-  it("applies the public-site security header baseline including HSTS to every route", async () => {
+  it("enforces a restrictive Content-Security-Policy without unsafe-eval", () => {
+    expect(CONTENT_SECURITY_POLICY).not.toContain("unsafe-eval");
+    expect(CONTENT_SECURITY_POLICY).toContain("default-src 'self'");
+    expect(CONTENT_SECURITY_POLICY).toContain("frame-ancestors 'none'");
+    expect(CONTENT_SECURITY_POLICY).toContain("object-src 'none'");
+    expect(CONTENT_SECURITY_POLICY).toContain("script-src 'self'");
+    expect(CONTENT_SECURITY_POLICY).toContain("style-src 'self'");
+    expect(CONTENT_SECURITY_POLICY).toContain("img-src 'self'");
+    expect(CONTENT_SECURITY_POLICY).toContain("connect-src 'self'");
+  });
+
+  it("applies the public-site security header baseline including CSP and HSTS to every route", async () => {
     const headers = await nextConfig.headers?.();
 
     expect(headers).toEqual([
       {
         source: "/:path*",
         headers: [
+          {
+            key: "Content-Security-Policy",
+            value: CONTENT_SECURITY_POLICY,
+          },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-Frame-Options", value: "DENY" },
           {

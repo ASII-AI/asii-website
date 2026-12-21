@@ -7,13 +7,16 @@ import {
 } from "@/lib/demo/synthetic-proxy-routes";
 import {
   extractCookie,
-  mintShortLivedUpstreamJwt,
   readBoundedResponseText,
   readBoundedText,
   SESSION_COOKIE_NAME,
   validateCsrfRequest,
   verifySessionCookie,
 } from "@/lib/demo/synthetic-session";
+import {
+  resolveUpstreamTokenForSession,
+  UpstreamAuthError,
+} from "@/lib/demo/upstream-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +38,13 @@ async function handleProxy(
   method: "GET" | "POST",
   segments: string[],
 ) {
-  const mode = getDemoMode();
+  let mode;
+  try {
+    mode = getDemoMode();
+  } catch {
+    return noStoreJson({ error: "RUNTIME_CONFIG_INVALID" }, 503);
+  }
+
   if (mode !== "synthetic_api") {
     return noStoreJson(
       {
@@ -54,24 +63,14 @@ async function handleProxy(
 
   const resolved = resolveAllowlistedRoute(method, segments);
   if (!resolved) {
-    return noStoreJson(
-      { error: "ROUTE_NOT_ALLOWLISTED", method, path: segments.join("/") },
-      403,
-    );
+    return noStoreJson({ error: "ROUTE_NOT_ALLOWLISTED" }, 403);
   }
 
   let config;
   try {
     config = loadSyntheticBackendConfig();
-  } catch (error) {
-    return noStoreJson(
-      {
-        error: "SYNTHETIC_CONFIG_INVALID",
-        detail:
-          error instanceof Error ? error.message : "Invalid configuration",
-      },
-      503,
-    );
+  } catch {
+    return noStoreJson({ error: "SYNTHETIC_CONFIG_INVALID" }, 503);
   }
 
   const rawCookie = extractCookie(
@@ -86,7 +85,7 @@ async function handleProxy(
   if (method === "POST") {
     const csrf = validateCsrfRequest(request, session);
     if (!csrf.ok) {
-      return noStoreJson({ error: "CSRF_REJECTED", detail: csrf.reason }, 403);
+      return noStoreJson({ error: csrf.code }, 403);
     }
   }
 
@@ -111,14 +110,30 @@ async function handleProxy(
     }
   }
 
-  const jwt = mintShortLivedUpstreamJwt(session, config.jwtSecret);
+  let bearerToken: string;
+  try {
+    bearerToken = await resolveUpstreamTokenForSession(session, config);
+  } catch (err) {
+    if (err instanceof UpstreamAuthError) {
+      const status =
+        err.code === "UPSTREAM_AUTH_UNAVAILABLE"
+          ? 503
+          : err.code === "UPSTREAM_TENANT_FORBIDDEN" ||
+              err.code === "UPSTREAM_ROLE_MISMATCH"
+            ? 403
+            : 401;
+      return noStoreJson({ error: err.code }, status);
+    }
+    return noStoreJson({ error: "SYNTHETIC_BACKEND_UNAVAILABLE" }, 503);
+  }
+
   const upstreamUrl = `${config.baseUrl}${resolved.upstreamPath}`;
 
   try {
     const upstreamRes = await fetch(upstreamUrl, {
       method,
       headers: {
-        Authorization: `Bearer ${jwt}`,
+        Authorization: `Bearer ${bearerToken}`,
         ...(forwardBody ? { "Content-Type": "application/json" } : {}),
       },
       ...(forwardBody ? { body: forwardBody } : {}),
@@ -132,9 +147,16 @@ async function handleProxy(
     }
 
     const contentType = upstreamRes.headers.get("content-type") ?? "";
-    const payload = contentType.includes("application/json")
-      ? JSON.parse(boundedRes.text)
-      : { raw: boundedRes.text };
+    let payload: unknown;
+    if (contentType.includes("application/json")) {
+      try {
+        payload = JSON.parse(boundedRes.text);
+      } catch {
+        return noStoreJson({ error: "UPSTREAM_INVALID_RESPONSE" }, 502);
+      }
+    } else {
+      return noStoreJson({ error: "UPSTREAM_INVALID_CONTENT_TYPE" }, 502);
+    }
 
     if (
       resolved.isReportGenerate &&
@@ -171,8 +193,6 @@ async function handleProxy(
         error: "SYNTHETIC_BACKEND_UNAVAILABLE",
         mode: "synthetic_api",
         fallback_permitted: false,
-        detail:
-          "Isolated local synthetic backend is unreachable. Silent fallback to mock data is disabled.",
       },
       503,
     );
