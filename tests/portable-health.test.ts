@@ -7,12 +7,18 @@ import {
 } from "@/lib/runtime-env";
 
 const ORIGINAL_DEMO_MODE = process.env.ASII_DEMO_MODE;
+const ORIGINAL_CRM_WEBHOOK_URL = process.env.CRM_WEBHOOK_URL;
 
 afterEach(() => {
   if (ORIGINAL_DEMO_MODE === undefined) {
     delete process.env.ASII_DEMO_MODE;
   } else {
     process.env.ASII_DEMO_MODE = ORIGINAL_DEMO_MODE;
+  }
+  if (ORIGINAL_CRM_WEBHOOK_URL === undefined) {
+    delete process.env.CRM_WEBHOOK_URL;
+  } else {
+    process.env.CRM_WEBHOOK_URL = ORIGINAL_CRM_WEBHOOK_URL;
   }
 });
 
@@ -43,6 +49,41 @@ describe("portable runtime environment & health check", () => {
     expect(() =>
       validateRuntimeEnv({ CRM_WEBHOOK_URL: "ftp://example.com" }),
     ).toThrow(/CRM_WEBHOOK_URL/);
+    expect(() =>
+      validateRuntimeEnv({
+        CRM_WEBHOOK_URL: "http://hooks.example.com/asii-intake",
+      }),
+    ).toThrow(/https:/);
+    expect(() =>
+      validateRuntimeEnv({
+        CRM_WEBHOOK_URL: "https://user:pass@hooks.example.com/asii-intake",
+      }),
+    ).toThrow(/CRM_WEBHOOK_URL/);
+    expect(() =>
+      validateRuntimeEnv({
+        CRM_WEBHOOK_URL: "https://169.254.169.254/latest/meta-data/",
+      }),
+    ).toThrow(/CRM_WEBHOOK_URL/);
+    expect(
+      validateRuntimeEnv({
+        CRM_WEBHOOK_URL: "https://hooks.example.com/asii-intake",
+      }),
+    ).toMatchObject({
+      contactConfigured: true,
+    });
+  });
+
+  it("rejects non-HTTPS CRM_WEBHOOK_URL on /api/health consistently with /api/contact", async () => {
+    process.env.CRM_WEBHOOK_URL = "http://hooks.example.com/asii-intake";
+    const res = await getHealth();
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body).toEqual({
+      status: "error",
+      error: "RUNTIME_CONFIG_INVALID",
+    });
+    expect(JSON.stringify(body)).not.toContain("CRM_WEBHOOK_URL");
+    expect(JSON.stringify(body)).not.toContain("hooks.example.com");
   });
 
   it("returns 200 with deployment metadata and no-store cache header on /api/health", async () => {

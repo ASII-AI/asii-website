@@ -1,3 +1,5 @@
+import { validateCrmWebhookUrl } from "./contact";
+
 export type DemoMode = "mock" | "synthetic_api";
 export type EnvMap = Record<string, string | undefined>;
 
@@ -58,8 +60,13 @@ export function validateRuntimeEnv(
     } catch {
       throw new Error("CRM_WEBHOOK_URL must be a valid URL.");
     }
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      throw new Error("CRM_WEBHOOK_URL must use http: or https:.");
+    if (parsed.protocol !== "https:") {
+      throw new Error("CRM_WEBHOOK_URL must use https:.");
+    }
+    if (!validateCrmWebhookUrl(webhookUrl)) {
+      throw new Error(
+        "CRM_WEBHOOK_URL must be a public https: URL without embedded credentials.",
+      );
     }
   }
 
