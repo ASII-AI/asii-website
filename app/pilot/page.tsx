@@ -21,21 +21,22 @@ export default function PilotPage() {
           ASII Continuity Pilot
         </h1>
         <p className="mt-2 text-lg text-blue-100/85">
-          ASII-TR-001 is the canonical controlled-demo case. Start the primary
-          journey at /dashboard.
+          ASII-TR-001 is an illustrative global Travel Rule web sandbox
+          (SYNTHETIC / NON-PRODUCTION). Start the browser sandbox at /dashboard.
         </p>
         <p className="mt-4 max-w-4xl text-sm text-blue-100/70">
           ASII is being developed as continuity-native financial crime
-          intelligence infrastructure for regulated institutions. The current
-          Tajikistan evaluation track demonstrates how fragmented signals can
-          retain evidence lineage, investigation context, accountable human
-          review, and reporting preparation using synthetic data.
+          intelligence infrastructure for regulated institutions. For commercial
+          banks in Tajikistan, ASII conducts a separate controlled synthetic
+          banking demonstration (case ASII-TJ-2026-0042, on request) focused on
+          evidence lineage, investigation continuity, accountable human review,
+          and structured dossier preparation without live customer data.
         </p>
         <Link
           href="/dashboard"
           className="mt-5 inline-flex items-center justify-center rounded-md border border-blue-300/25 bg-blue-500/10 px-4 py-2 text-sm font-medium text-blue-100 transition hover:bg-blue-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
         >
-          Start ASII-TR-001 controlled demo
+          Open ASII-TR-001 global web sandbox
         </Link>
         <p className="mt-4 max-w-4xl text-sm text-blue-100/70">
           Demo persistence is browser-local (localStorage). Completeness is
