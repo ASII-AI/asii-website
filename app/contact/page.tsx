@@ -142,8 +142,8 @@ export default function ContactPage() {
           </h2>
 
           <p className="mt-3 text-sm leading-relaxed text-blue-100/70">
-            For regulated institutions, VASPs, fintechs, and strategic partners
-            exploring an ASII pilot or integration conversation.
+            For commercial banks, regulated financial institutions, fintechs,
+            and VASPs exploring a controlled synthetic ASII demonstration.
           </p>
 
           <form onSubmit={handleSubmit} className="mt-8 space-y-4">
@@ -209,10 +209,9 @@ export default function ContactPage() {
                 className="w-full rounded-lg border border-blue-300/20 bg-bg/70 px-4 py-3 text-sm text-white outline-none transition focus:border-cyan-400/50"
               >
                 <option value="">Select</option>
-                <option>Bank</option>
+                <option>Commercial Bank / AML-CFT</option>
+                <option>Fintech / Payment Institution</option>
                 <option>VASP / Crypto</option>
-                <option>Fintech</option>
-                <option>Payment Institution</option>
                 <option>RegTech / Technology Partner</option>
                 <option>Consulting / Advisory</option>
                 <option>Other</option>
@@ -228,14 +227,13 @@ export default function ContactPage() {
                 className="w-full rounded-lg border border-blue-300/20 bg-bg/70 px-4 py-3 text-sm text-white outline-none transition focus:border-cyan-400/50"
               >
                 <option value="">Select</option>
-                <option>Travel Rule</option>
-                <option>Crypto Risk</option>
-                <option>Investigations</option>
-                <option>Sanctions</option>
-                <option>Adverse Media</option>
+                <option>AML/CFT Investigations</option>
+                <option>Investigation Continuity &amp; Human Review</option>
+                <option>Sanctions &amp; Adverse Media</option>
                 <option>Cross-border Intelligence</option>
-                <option>Regulator-ready Reporting</option>
-                <option>Integrated Pilot</option>
+                <option>Structured Investigation Dossiers</option>
+                <option>Travel Rule / Crypto Risk</option>
+                <option>Controlled Synthetic Evaluation</option>
               </select>
             </label>
 

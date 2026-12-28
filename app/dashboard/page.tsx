@@ -35,8 +35,13 @@ export default function DashboardPage() {
         <Card className="lg:col-span-2">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <h1 className="text-xl text-white">Travel Rule Queue</h1>
-            <Badge>Canonical Demo Case</Badge>
+            <Badge>Synthetic Global Travel Rule Example (Non-Production)</Badge>
           </div>
+          <p className="mt-2 text-xs text-blue-100/65">
+            SYNTHETIC / DEMONSTRATION ONLY: browser-local global Travel Rule
+            sandbox (ASII-TR-001). Separate from the Tajikistan commercial
+            banking evaluation scenario (ASII-TJ-2026-0042).
+          </p>
 
           <div className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
             <p>
