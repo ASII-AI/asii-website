@@ -1,0 +1,6 @@
+Project: ASII Website
+Test: GitHub to Vercel Preview
+Purpose: Non-production CI/CD validation
+Environment: Preview only
+Production: FROZEN
+Expected branch: test/vercel-preview-cicd-20261231
